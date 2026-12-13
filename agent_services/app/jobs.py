@@ -35,6 +35,7 @@ class Job:
 class Jobs:
     dsn: str = field(repr=False)
     lease_seconds: int = 30
+    summary_agents: frozenset[str] = frozenset({"analyst"})
 
     def check_setup(self, http_dsn: str) -> None:
         # Check effective identities and grants before accepting traffic. A misconfigured
@@ -126,7 +127,11 @@ class Jobs:
     def publish(self, job: Job, prefix: Prefix) -> None:
         if job.checkpoint_text is None:
             raise ValueError("Missing completed step")
-        inputs, results = evidence(job.source.agent_id, prefix[-1][1], job.checkpoint_text)
+        inputs, results = (
+            evidence(prefix[-1][1], job.checkpoint_text)
+            if job.source.agent_id in self.summary_agents
+            else ([], [])
+        )
         with self._write() as db:
             db.execute(
                 "SELECT public.ai_finish(%s::text, %s, NULL::text, %s::integer[], %s::integer[])",

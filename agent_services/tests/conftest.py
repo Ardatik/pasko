@@ -121,6 +121,7 @@ def schema(cluster):
             "002_ai_worker.sql",
             "003_ai_state_migration.sql",
             "004_ai_local_memory.sql",
+            "005_ai_historian.sql",
         ):
             db.execute((Path(__file__).parents[1] / "sql" / name).read_text(encoding="utf-8"))
 
@@ -128,7 +129,10 @@ def schema(cluster):
 @pytest.fixture
 def owner(schema, cluster, backend):
     with psycopg.connect(cluster["ai_owner"], autocommit=True) as db:
-        db.execute("TRUNCATE public.ai_local_summaries, public.ai_agent_events, public.ai_runs")
+        db.execute(
+            "TRUNCATE public.ai_summary_reviews, public.ai_local_summaries, "
+            "public.ai_agent_events, public.ai_runs"
+        )
         yield db
 
 

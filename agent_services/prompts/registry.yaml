@@ -9,3 +9,8 @@ analyst.tasks.analyze:
   version: 1
   include: [shared.base, analyst.system]
   required: [dialogue]
+historian.tasks.review:
+  path: historian/tasks/review/promt_v1.md
+  version: 1
+  include: [shared.base]
+  required: [dialogue]

@@ -4,11 +4,12 @@ import json
 import re
 from contextlib import closing
 from dataclasses import dataclass, field
+from typing import Literal
 
 import psycopg
 
 from .memory import Prefix, Source
-from .text import ID_PATTERN, is_agent_code
+from .text import ID_PATTERN, is_agent_code, is_visible_text
 
 # Select whole lines, never rewrite an assertion or drop a negation inside it.
 # Offsets into the immutable input / checked result are the evidence, not chat copies.
@@ -21,12 +22,10 @@ _FOCUS = re.compile(
 )
 
 
-def evidence(agent: str, question: str, answer: str) -> tuple[list[int], list[int]]:
+def evidence(question: str, answer: str) -> tuple[list[int], list[int]]:
     def selected(text: str) -> list[int]:
         return [i for i, line in enumerate(text.split("\n")) if _FOCUS.search(line)]
 
-    if agent != "analyst":
-        return [], []
     return selected(question), selected(answer)
 
 
@@ -101,7 +100,7 @@ def dialogue(source: Source, prefix: Prefix) -> list[str]:
     """Use only confirmed pairs strictly before the request. Retain the full
     original prefix for the worker's revocation, checkpoint and result checks.
     """
-    if len(prefix) == 1 or source.agent_id != "analyst":
+    if len(prefix) == 1:
         return [text for _, text in prefix]
     scope = (source.profile_id, source.dialog_id, source.agent_id)
     before = dict(prefix[:-1])
@@ -128,15 +127,21 @@ def dialogue(source: Source, prefix: Prefix) -> list[str]:
             rows.itersize = 1
             rows.execute(
                 """
-                SELECT revision,covered_runs,facts FROM public.ai_local_summaries
+                SELECT revision,covered_runs,facts,review_pending FROM public.ai_local_summaries
                 WHERE (profile_id,dialog_id,agent_id)=(%s,%s,%s)
                   AND through_position<=%s AND covered_runs <@ %s::text[]
                 ORDER BY revision DESC
             """,
                 (*scope, events[-1][3], list(visible)),
             )
-            for number, runs, facts in rows:
-                if facts and _grounded(facts, set(runs), visible, before):
+            for number, runs, facts, local in rows:
+                if not facts:
+                    continue
+                if local:
+                    valid = grounded(facts, set(runs), visible, before)
+                else:
+                    valid = _review_visible(db, scope, number - 1, runs, facts, before)
+                if valid:
                     result.append(f"Сводка #{number}: " + json.dumps(facts, ensure_ascii=False))
                     covered.update(runs)
                     break
@@ -154,22 +159,67 @@ def dialogue(source: Source, prefix: Prefix) -> list[str]:
     return result
 
 
-def _grounded(
-    facts: list, runs: set[str], visible: dict[str, tuple[str, str]], before: dict[str, str]
+def _review_visible(db, scope, base, runs, facts, before) -> bool:
+    # A correction may depend on another agent's later turn, even when it
+    # doesn't cite it. Require the WHOLE reviewed slice in the original prefix.
+    receipt = db.execute(
+        """SELECT source_runs FROM public.ai_summary_reviews
+           WHERE (profile_id,dialog_id,agent_id,revision)=(%s,%s,%s,%s)
+             AND outcome='corrected'""",
+        (*scope, base),
+    ).fetchone()
+    if not receipt or not set(runs).issubset(receipt[0]):
+        return False
+    pairs = db.execute(
+        """SELECT run_id,input_id,reply_id FROM public.ai_visible_events
+           WHERE (profile_id,dialog_id)=(%s,%s) AND run_id=ANY(%s::text[])""",
+        (*scope[:2], receipt[0]),
+    ).fetchall()
+    visible = {run: (q, a) for run, q, a in pairs if q in before and a in before}
+    return set(receipt[0]) == visible.keys() and grounded(
+        facts, set(receipt[0]), visible, before, mode="correction"
+    )
+
+
+KINDS = {"decision", "proposal", "denial", "conflict", "question"}
+
+
+def grounded(
+    facts: list,
+    runs: set[str],
+    visible: dict[str, tuple[str, str]],
+    before: dict[str, str],
+    *,
+    mode: Literal["quote", "review_input", "correction"] = "quote",
 ) -> bool:
-    # Never forward a stored field that was not checked against the bounded source set.
+    # Only the historian can inspect a misquoted claim with valid references.
+    # Its own paraphrases have a separate schema. A link does not prove meaning.
+    correction = mode == "correction"
+    fields = {"text", "sources", "kinds"} if correction else {"text", "sources"}
+    if not isinstance(facts, list) or not facts:
+        return False
     for fact in facts:
-        if not isinstance(fact, dict) or fact.keys() != {"text", "sources"}:
+        if not isinstance(fact, dict) or fact.keys() != fields or not is_visible_text(fact["text"]):
             return False
+        if correction:
+            kinds = fact["kinds"]
+            if (
+                not isinstance(kinds, list)
+                or not kinds
+                or not all(isinstance(k, str) and k in KINDS for k in kinds)
+            ):
+                return False
         if not isinstance(fact["sources"], list) or not fact["sources"]:
             return False
         for ref in fact["sources"]:
             match ref:
                 case [str(run), str(key), int(line)] if not isinstance(line, bool):
-                    if run not in runs or key not in visible[run]:
+                    if run not in runs or key not in visible.get(run, ()) or key not in before:
                         return False
                     lines = before[key].split("\n")
-                    if not 0 <= line < len(lines) or lines[line] != fact["text"]:
+                    if not 0 <= line < len(lines) or (
+                        mode == "quote" and lines[line] != fact["text"]
+                    ):
                         return False
                 case _:
                     return False
