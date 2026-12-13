@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -6,7 +7,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langsmith import tracing_context
 
 from .analyst import State, build_graph
-from .memory import Prefix, Source
+from .memory import Source
 from .prompt_manager import PROMPTS, load_prompts
 from .providers import Metadata, Provider, Request
 from .text import is_agent_code, is_visible_text
@@ -22,6 +23,7 @@ class Agent:
 
 
 ANALYST = Agent("analyst", True, build_graph(), "analyst.tasks.analyze", state_version=2)
+HISTORIAN = Agent("historian", False, build_graph(), "historian.tasks.review")
 
 
 @dataclass(frozen=True)
@@ -31,14 +33,13 @@ class Answer:
 
 
 class _CheckedProvider:
-    def __init__(self, delegate: Provider, source: Source, prefix: Prefix):
+    def __init__(self, delegate: Provider, recheck: Callable[[], None]):
         self.model = delegate.model
         self.delegate = delegate
-        self.source = source
-        self.prefix = prefix
+        self.recheck = recheck
 
     def generate(self, request: Request) -> object:
-        self.source.recheck(self.prefix)
+        self.recheck()
         return self.delegate.generate(request)
 
 
@@ -51,13 +52,16 @@ class UnknownAgent(ValueError):
 
 
 class Registry:
-    def __init__(self, registrations: tuple[Agent, ...] = (ANALYST,), *, root: Path = PROMPTS):
+    def __init__(
+        self, registrations: tuple[Agent, ...] = (ANALYST, HISTORIAN), *, root: Path = PROMPTS
+    ):
         self.prompts = load_prompts(root)
         self.by_code: dict[str, Agent] = {}
         for agent in registrations:
             if (
                 not is_agent_code(agent.code)
                 or agent.code in self.by_code
+                or (agent.code == HISTORIAN.code and agent.external)
                 or not isinstance(agent.external, bool)
                 or not isinstance(agent.graph, CompiledStateGraph)
                 or type(agent.state_version) is not int
@@ -85,7 +89,19 @@ class Registry:
         *,
         next_step: str | None = None,
     ) -> Answer:
-        agent = self.public_agent(agent_id)
+        return self._invoke(self.public_agent(agent_id), provider, values, next_step)
+
+    def review(
+        self, provider: Provider, dialogue: list[str], recheck: Callable[[], None]
+    ) -> Answer:
+        agent = self.by_code[HISTORIAN.code]
+        return self._invoke(
+            agent, _CheckedProvider(provider, recheck), {"dialogue": dialogue}, None
+        )
+
+    def _invoke(
+        self, agent: Agent, provider: Provider, values: dict[str, object], next_step: str | None
+    ) -> Answer:
         prompt = self.prompts[agent.task]
         metadata = Metadata(agent.code, provider.model, agent.state_version, prompt.versions)
         request = Request(metadata, prompt.system, prompt.bind(values))
@@ -135,7 +151,7 @@ class Agents(Registry):
         """The trusted caller supplies the DSN separately from the five command fields."""
         source = Source(dsn, profile_id, dialog_id, message_id, run_id, agent_id)
         prefix = source.read()
-        provider = _CheckedProvider(self.provider, source, prefix)
+        provider = _CheckedProvider(self.provider, lambda: source.recheck(prefix))
         answer = self.run_graph(agent_id, provider, {"dialogue": [text for _, text in prefix]})
         source.recheck(prefix)
         return answer

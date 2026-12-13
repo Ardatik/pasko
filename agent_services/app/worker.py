@@ -14,7 +14,7 @@ from .jobs import Job, Jobs, LeaseLost
 from .local_memory import dialogue
 from .memory import Prefix, SourceError
 from .providers import AsyncProvider, FakeProvider, ProviderUnavailable, Request
-from .registry import Agent, MigrationFailed, Registry, UnknownAgent
+from .registry import ANALYST, Agent, MigrationFailed, Registry, UnknownAgent
 from .text import is_visible_text
 
 log = logging.getLogger(__name__)
@@ -77,9 +77,13 @@ class Worker:
             or not 0 < timeout < lease_seconds
         ):
             raise ValueError("Invalid worker timing or dispatch budget")
-        self.jobs = Jobs(dsn, lease_seconds)
         self.provider = provider
         self.registry = registry or Registry()
+        # Registrations sharing the analyst task share its focus, never its history.
+        analysts = frozenset(
+            a.code for a in self.registry.by_code.values() if a.external and a.task == ANALYST.task
+        )
+        self.jobs = Jobs(dsn, lease_seconds, analysts)
         self.max_calls = max_calls
         self.timeout = timeout
 
@@ -196,7 +200,11 @@ class Worker:
                 answer = self.registry.run_graph(
                     job.source.agent_id,
                     provider,
-                    {"dialogue": dialogue(job.source, prefix)},
+                    {
+                        "dialogue": dialogue(job.source, prefix)
+                        if job.source.agent_id in self.jobs.summary_agents
+                        else [v for _, v in prefix]
+                    },
                     next_step=step,
                 )
                 if not is_visible_text(answer.text):
