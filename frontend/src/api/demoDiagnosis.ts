@@ -3,7 +3,9 @@ import {conflict,missing,say,xml,type Story} from './demoProcess'
 import type {Op} from './routes'
 import type {Payload} from './client'
 export type Run={diagnosis_id:string;version_id:string;report_id:string|null;status:string;target?:string;proposal?:string;coverage?:boolean;question?:'cost'|'coverage'}
-export const fragment=(steps=fx.prd.publication.steps)=>xml(steps.map(s=>({id:s.step_id,kind:'task',label:s.title,lane:null})),[{id:'path',from:'s1',to:'s2',label:null}])
+export const fragment=(steps=fx.prd.publication.steps)=>xml(
+ steps.map(s=>({id:s.step_id,kind:'task',label:s.title,lane:null})),
+ steps.slice(1).map((s,i)=>({id:`path${i+1}`,from:steps[i].step_id,to:s.step_id,label:null})))
 export function brief(st:Story){const doc=structuredClone(fx.prd.publication);if(st.run?.coverage)doc.constraints.push('Выдача минимум по 90 % заявок.');return doc}
 export function diag(st:Story,op:Op,id:string,b?:Payload){const {p,versions}=st,m=versions[0].model
  const body=b as {base_revision:number;version_id:string;question_id:string;text:string;choice_id:string;source:string;proposal_id:string;prd_id:string;report_id:string}

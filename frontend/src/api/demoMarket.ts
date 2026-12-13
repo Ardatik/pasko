@@ -1,12 +1,27 @@
-import type {Choice,Event,Pair,Estimate,Submission,SampleSet,Task,CostInput,RatingRow} from './types'
+import type {Choice,Event,Pair,Estimate,Submission,SampleSet,Task,CostInput,RatingRow,Rating} from './types'
 import {missing,conflict,now,uuid,page,type Story} from './demoProcess'
 import {fragment,brief} from './demoDiagnosis'
 import * as fx from './examples'
 import type {Op} from './routes'
 import type {Payload,Query} from './client'
 export interface Cost{owner:string;current:Estimate;history:Estimate[];events:Event[]}
-export interface Attempt{owner:string;sub:Submission;due:number}
-export interface Market{members:Record<string,{id:string;active:boolean}>;task:Task;pairs:Pair[];due:number;samples:SampleSet;costs:Cost[];attempts:Attempt[];choice:Choice;events:Event[]}
+type DemoPair = Pair & {mismatch?: {actual: object; reason: string}}
+export interface Attempt{owner:string;sub:Submission;due:number;examples?:DemoPair[]}
+export interface Market{members:Record<string,{id:string;active:boolean}>;task:Task;pairs:DemoPair[];due:number;samples:SampleSet;costs:Cost[];attempts:Attempt[];choice:Choice;events:Event[];catalogRating?:Pick<Rating,'target'|'items'>}
+
+function exampleReport(examples: DemoPair[]) {
+ const details = examples.map(({ sample_id, step_id, input, output, mismatch }) => ({
+  test_id: sample_id, step_id, input: input.value, expected: output.value,
+  actual: mismatch?.actual ?? output.value, passed: !mismatch, reason: mismatch?.reason ?? null,
+ }))
+ const passed = details.filter(d => d.passed).length
+ const failed = details.find(d => !d.passed)
+ return {
+  details,
+  notice: failed ? `Демо · ${failed.step_id}: ${failed.reason}` : 'Демо · все открытые примеры пройдены',
+  stage_summary: [{stage:'nodes',assigned:details.length,passed,timed_out:0}],
+ }
+}
 export function market(st:Story):Market{const task_id=st.p.task_id||missing();return st.market??={members:{},task:{task_id,title:fx.prd.title,summary:fx.prd.publication.goal,task_revision:1,state:'open',participation_status:null,sandbox_status:'waiting_samples',published_at:now(),actions:[],participation_id:null,notice:null,brief:brief(st)},pairs:[],due:0,samples:{...structuredClone(fx.samples),task_id,process_id:st.p.process_id,revision:st.p.revision},costs:[],attempts:[],choice:{task_id,rating_revision:1,state:'open',selection:null,actions:[]},events:[]}}
 export function taskFor(st:Story,user:string):Task{const m=market(st),t=m.task,member=m.members[user],owner=st.owner===user,open=t.state==='open',ready=t.sandbox_status==='ready',actions=['view_fragment','view_rating']
  if(owner){actions.push('view_samples','view_costs','view_selection_history');if(!Object.keys(m.members).length)actions.push('edit_listing')}
@@ -25,7 +40,7 @@ export function taskOp(st:Story,user:string,op:Op,ids:string[],data:Payload|unde
  if(op==='T9')return fragment(t.brief.steps)
  if(op==='T10'){change('edit_listing');t.title=String(b.title||t.title);t.summary=String(b.summary||t.summary);return taskFor(st,user)}
  if(op==='T11'){change('join');m.members[user]={id:uuid(),active:true};return taskFor(st,user)}
- if(op==='T13'&&can('view_integration'))return {task_id,sandbox_origin:'demo.invalid',schema_version:'sch1',step_ids:['s1','s2'],cost_required:true,notice:'Синтетические результаты. Подключение отключено.'}
+ if(op==='T13'&&can('view_integration'))return {task_id,sandbox_origin:'demo.invalid',schema_version:'sch1',step_ids:t.brief.steps.map(s=>s.step_id),cost_required:true,notice:'Синтетические результаты. Подключение отключено.'}
  if(owner&&op.startsWith('A')){const pair=m.pairs.find(p=>p.sample_id===ids[1]);if(op==='A7')return set;if(op==='A9')return pair||missing()
  if(Number(b.base_revision??q.base_revision)!==set.revision||!set.actions.includes(({A8:'add_sample',A10:'replace_sample',A11:'delete_sample',A12:'confirm_samples'} as Record<string,string>)[op]))conflict()
  set.revision=++st.p.revision
@@ -55,10 +70,17 @@ export function taskOp(st:Story,user:string,op:Op,ids:string[],data:Payload|unde
  if(op==='T4'&&can('run_'+b.mode)){
  const k=visible.find(k=>k.current.estimate_id===b.estimate_id)?.current;if(t.task_revision!==b.task_revision||b.mode==='evaluation'&&(!k||k.estimate_revision!==b.estimate_revision||k.implementation_id!==b.implementation_id))conflict()
  const submission:Submission={submission_id:uuid(),task_id,title:String(b.title),implementation_id:k?.implementation_id||uuid(),schema_version:'sch1',mode:String(b.mode),status:'running',stage:'nodes',estimate_id:k?.estimate_id??null,estimate_revision:k?.estimate_revision??null,solution_id:null,notice:'Учебный прогон без подключения',eligibility:'pending'};m.attempts.unshift({owner:user,sub:submission,due:Date.now()+600});return {submission,attempt_token:uuid(),expires_at:new Date(Date.now()+60000).toISOString()}}
- if(op==='T5'||op==='T14'){const s=mine.find(s=>s.submission_id===ids[1])||missing();if(op==='T5')return s
- // Only catalog fixtures are public. Never return the customer's private samples.
- const examples=task_id.startsWith('demo-')?m.pairs:[{...fx.sample,sample_id:'example'}]
- return {...fx.results,submission_id:s.submission_id,mode:s.mode,eligibility:s.eligibility,estimate_revision:cost(s.estimate_id)?.current.estimate_revision??null,notice:s.notice,details:s.mode==='examples'?examples.map(p=>({test_id:p.sample_id,step_id:p.step_id,input:p.input.value,expected:p.output.value,actual:p.output.value,passed:true,reason:null})):null}}
+ if(op==='T5'||op==='T14'){
+  const attempt=m.attempts.find(a=>a.owner===user&&a.sub.submission_id===ids[1])||missing()
+  const s=attempt.sub
+  if(op==='T5')return s
+  const result={submission_id:s.submission_id,mode:s.mode,eligibility:s.eligibility,estimate_revision:cost(s.estimate_id)?.current.estimate_revision??null}
+  if(s.mode!=='examples')return {...result,stage_summary:fx.results.stage_summary,notice:s.notice,details:null}
+  // Only catalog fixtures are public. Never return the customer's private samples.
+  const examples=m.catalogRating?(attempt.examples??m.pairs):[{...fx.sample,sample_id:'example',warnings:[]}]
+  return {...result,...exampleReport(examples)}
+ }
+ if(op==='T6'&&m.catalogRating)return {...c,actions:[],objective:fx.rating.objective,...m.catalogRating}
  const rows:{row:RatingRow;k:Cost}[]=[]
  const add=(k:Cost,first:boolean,sub?:Submission)=>{const e=k.current,base=fx.rating.items[first?0:1];rows.push({row:{...base,title:sub?.title||base.title,solution_id:sub?.solution_id||e.implementation_id,estimate_id:e.estimate_id,estimate_revision:e.estimate_revision},k})}
  const seed=m.costs.find(k=>k.owner==='reference');if(seed)add(seed,true)
