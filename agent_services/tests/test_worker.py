@@ -167,7 +167,7 @@ def test_worker_uses_registered_graph_and_one_committed_checkpoint(
     assert owner.execute("""
         SELECT status, attempt, provider_calls, lease_key, lease_until, state_version,
                checkpoint_text, context_ids FROM ai_runs
-    """).fetchall() == [("succeeded", 1, 1, None, None, 1, None, ["m-107", "m-108"])]
+    """).fetchall() == [("succeeded", 1, 1, None, None, 2, None, ["m-107", "m-108"])]
     final = snapshot(owner)
     for res in (client.get(LOCATION), client.post(URL, json=COMMAND)):
         assert res.status_code == 200 and res.json() == {
@@ -343,7 +343,7 @@ def test_process_loss_and_recovery(client, owner, worker_dsn, boundary, attempts
     if boundary == "publish":
         assert owner.execute("""
             SELECT checkpoint_text, state_version, context_ids, result_text FROM ai_runs
-        """).fetchall() == [("already computed", 1, ["m-107", "m-108"], None)]
+        """).fetchall() == [("already computed", 2, ["m-107", "m-108"], None)]
     with patch.object(ANALYST.graph, "invoke", wraps=ANALYST.graph.invoke) as graph:
         assert worker.run_once()
         assert graph.call_count == len(provider.calls) == int(boundary != "publish")
@@ -389,7 +389,7 @@ def test_incompatible_checkpoint_is_never_replayed(client, owner, worker_dsn):
     crash_process(worker_dsn, "publish")
     expire(owner)
     provider = FakeProvider("should not run")
-    newer = Registry((replace(ANALYST, state_version=2),))
+    newer = Registry((replace(ANALYST, state_version=3),))
     assert Worker(worker_dsn, provider, registry=newer).run_once()
     assert not provider.calls
     failure(client, "STATE_MIGRATION_FAILED")

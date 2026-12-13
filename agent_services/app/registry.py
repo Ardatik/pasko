@@ -1,10 +1,11 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from langgraph.graph import END, START
 from langgraph.graph.state import CompiledStateGraph
 from langsmith import tracing_context
 
-from .analyst import build_graph
+from .analyst import State, build_graph
 from .memory import Prefix, Source
 from .prompt_manager import PROMPTS, load_prompts
 from .providers import Metadata, Provider, Request
@@ -15,12 +16,12 @@ from .text import is_agent_code, is_visible_text
 class Agent:
     code: str
     external: bool
-    graph: CompiledStateGraph
+    graph: CompiledStateGraph[State, Provider, State, State]
     task: str
     state_version: int = 1
 
 
-ANALYST = Agent("analyst", True, build_graph(), "analyst.tasks.analyze")
+ANALYST = Agent("analyst", True, build_graph(), "analyst.tasks.analyze", state_version=2)
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,10 @@ class _CheckedProvider:
     def generate(self, request: Request) -> object:
         self.source.recheck(self.prefix)
         return self.delegate.generate(request)
+
+
+class MigrationFailed(Exception):
+    """The stored checkpoint cannot safely continue in the registered graph."""
 
 
 class UnknownAgent(ValueError):
@@ -72,13 +77,33 @@ class Registry:
             raise UnknownAgent("UNKNOWN_AGENT")
         return agent
 
-    def run_graph(self, agent_id: str, provider: Provider, values: dict[str, object]) -> Answer:
+    def run_graph(
+        self,
+        agent_id: str,
+        provider: Provider,
+        values: dict[str, object],
+        *,
+        next_step: str | None = None,
+    ) -> Answer:
         agent = self.public_agent(agent_id)
         prompt = self.prompts[agent.task]
         metadata = Metadata(agent.code, provider.model, agent.state_version, prompt.versions)
         request = Request(metadata, prompt.system, prompt.bind(values))
+        state: State = {"request": request}
+        stop_before = None
+        if next_step is not None:
+            # This continuation has exactly one remaining node. A changed router
+            # must stop *before* a completed node, even if it ignores the cursor.
+            state["next_step"] = next_step
+            stop_before = [
+                name
+                for name in agent.graph.get_graph().nodes
+                if name not in (START, END, next_step)
+            ]
         with tracing_context(enabled=False):
-            result = agent.graph.invoke({"request": request}, context=provider)
+            result = agent.graph.invoke(state, context=provider, interrupt_before=stop_before)
+        if next_step is not None and "text" not in result:
+            raise MigrationFailed
         return Answer(result["text"], metadata)
 
 

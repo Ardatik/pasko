@@ -7,12 +7,13 @@ from inspect import iscoroutinefunction
 from threading import Event
 
 import psycopg
+from langgraph.graph import END, START
 
 from .analyst import InvalidAgentResult
 from .jobs import Job, Jobs, LeaseLost
 from .memory import Prefix, SourceError
 from .providers import AsyncProvider, FakeProvider, ProviderUnavailable, Request
-from .registry import Registry
+from .registry import Agent, MigrationFailed, Registry, UnknownAgent
 from .text import is_visible_text
 
 log = logging.getLogger(__name__)
@@ -121,32 +122,89 @@ class Worker:
             pass  # Only the current owner may publish or fail.
         return True
 
+    @staticmethod
+    def _resume_step(job: Job, agent: Agent) -> str:
+        if agent.code != "analyst" or agent.state_version != 2 or job.state_version not in (1, 2):
+            raise MigrationFailed
+
+        # 002 only persisted complete answers. A prepared input without an answer
+        # requires an explicit cursor; never infer it from a retry or a missing text.
+        step = job.next_step
+        if job.state_version == 1:
+            if step is None and job.checkpoint_text is not None:
+                step = "publish"
+            elif step != "analyze":
+                raise MigrationFailed
+        if not job.context_ids or step not in ("publish", "analyze"):
+            raise MigrationFailed
+        edges = agent.graph.get_graph().edges
+        if [e.target for e in edges if e.source == "analyze"] != [END]:
+            raise MigrationFailed
+        if step == "publish":
+            if job.checkpoint_text is None:
+                raise MigrationFailed
+            if not is_visible_text(job.checkpoint_text):
+                if job.state_version == 1:
+                    raise MigrationFailed
+                raise InvalidAgentResult
+        else:
+            entries = [e for e in edges if e.source == START]
+            if (
+                job.checkpoint_text is not None
+                or not any(e.target == step for e in entries)
+                or (len(entries) > 1 and not all(e.conditional for e in entries))
+            ):
+                raise MigrationFailed
+
+        return step
+
+    def _restore(self, job: Job) -> tuple[Prefix, str]:
+        try:
+            agent = self.registry.public_agent(job.source.agent_id)
+        except UnknownAgent:
+            raise MigrationFailed from None
+        step = self._resume_step(job, agent)
+        legacy = job.state_version == 1
+        try:
+            prefix = job.source.read()
+            if job.context_ids != [key for key, _ in prefix]:
+                raise SourceError("NOT_FOUND")
+            if step == "analyze":
+                self.registry.prompts[agent.task].bind({"dialogue": [text for _, text in prefix]})
+            if legacy:
+                self.jobs.migrate(job, prefix)
+        except (SourceError, psycopg.errors.InsufficientPrivilege):
+            if legacy or step == "analyze":
+                raise MigrationFailed from None
+            raise
+        except ValueError:
+            # Missing mandatory prompt input is not a request for a fresh run.
+            raise MigrationFailed from None
+        return prefix, step
+
     def _execute(self, job: Job) -> None:
         try:
-            source = job.source
-            prefix = source.read()
-            if job.checkpoint_text is None:
+            if job.has_checkpoint:
+                prefix, step = self._restore(job)
+            else:
+                prefix, step = job.source.read(), None
+            if step != "publish":
                 provider = _Dispatch(
                     self.jobs, job, prefix, self.provider, self.max_calls, self.timeout
                 )
                 answer = self.registry.run_graph(
-                    source.agent_id, provider, {"dialogue": [text for _, text in prefix]}
+                    job.source.agent_id,
+                    provider,
+                    {"dialogue": [text for _, text in prefix]},
+                    next_step=step,
                 )
                 if not is_visible_text(answer.text):
                     raise InvalidAgentResult
                 self.jobs.save(job, answer, prefix)
-            else:
-                # analyst has a single action. The only step after its checkpoint is publication.
-                agent = self.registry.public_agent(source.agent_id)
-                if job.state_version != agent.state_version:
-                    self.jobs.fail(job, "STATE_MIGRATION_FAILED")
-                    return
-                if job.context_ids != [key for key, _ in prefix]:
-                    raise SourceError("NOT_FOUND")
-                if not is_visible_text(job.checkpoint_text):
-                    raise InvalidAgentResult
             self.jobs.publish(job, prefix)
             return
+        except MigrationFailed:
+            code = "STATE_MIGRATION_FAILED"
         except (SourceError, psycopg.errors.InsufficientPrivilege):
             # A confirmed denial is not an ambiguous commit or a transient DB outage.
             code = "EXECUTION_FAILED"

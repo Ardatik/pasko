@@ -38,7 +38,7 @@ def test_analyst_request_and_versions():
     assert answer.metadata == request.metadata
     assert answer.metadata.agent_id == "analyst"
     assert answer.metadata.model == provider.model
-    assert answer.metadata.state_version == 1
+    assert answer.metadata.state_version == 2
     registry = yaml.safe_load((PROMPTS / "registry.yaml").read_text(encoding="utf-8"))
     keys = ("shared.base", "analyst.system", "analyst.tasks.analyze")
     assert answer.metadata.prompts == tuple((k, registry[k]["version"]) for k in keys)
@@ -84,15 +84,15 @@ def test_invalid_or_duplicate_registration(override):
 
 def test_only_the_requested_graph_runs_for_identical_data():
     provider = FakeProvider(REPLY)
-    other = replace(ANALYST, code="b" * 64, graph=build_graph(), state_version=2)
+    other = replace(ANALYST, code="b" * 64, graph=build_graph(), state_version=1)
     agents = Agents(provider, (other, ANALYST))
     with patch.object(other.graph, "invoke", wraps=other.graph.invoke) as invoke:
         first = agents.run("analyst", dialogue=DIALOGUE)
         invoke.assert_not_called()
         second = agents.run(other.code, dialogue=DIALOGUE)
         invoke.assert_called_once()
-    assert (first.metadata.agent_id, first.metadata.state_version) == ("analyst", 1)
-    assert (second.metadata.agent_id, second.metadata.state_version) == (other.code, 2)
+    assert (first.metadata.agent_id, first.metadata.state_version) == ("analyst", 2)
+    assert (second.metadata.agent_id, second.metadata.state_version) == (other.code, 1)
     assert [r.dialogue for r in provider.calls] == [tuple(DIALOGUE)] * 2
 
 
