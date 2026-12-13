@@ -13,6 +13,7 @@ class InvalidAgentResult(ValueError):
 
 class State(TypedDict):
     request: Request
+    next_step: NotRequired[str]
     text: NotRequired[str]
 
 

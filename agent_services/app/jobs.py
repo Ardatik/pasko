@@ -6,7 +6,7 @@ from uuid import UUID
 import psycopg
 
 from .memory import Prefix, Source
-from .registry import Answer
+from .registry import Answer, MigrationFailed
 
 
 class LeaseLost(Exception):
@@ -21,6 +21,13 @@ class Job:
     checkpoint_text: str | None = field(repr=False)
     state_version: int | None
     context_ids: list[str] | None
+    next_step: str | None
+
+    @property
+    def has_checkpoint(self) -> bool:
+        # Even a partial checkpoint is not a new job. Do not silently run it from START.
+        fields = (self.state_version, self.next_step, self.checkpoint_text, self.context_ids)
+        return any(value is not None for value in fields)
 
 
 @dataclass(frozen=True)
@@ -46,6 +53,7 @@ class Jobs:
                 (allowed,) = worker.execute("""
                     SELECT has_table_privilege('public.v_ai_messages_v1', 'SELECT')
                        AND has_function_privilege('public.ai_claim(integer)', 'EXECUTE')
+                       AND has_function_privilege('public.ai_migrate(text,uuid)', 'EXECUTE')
                        AND has_function_privilege(
                            'public.ai_reserve(text,uuid,integer,integer)', 'EXECUTE')
                        AND has_function_privilege(
@@ -99,6 +107,15 @@ class Jobs:
                     [key for key, _ in prefix],
                 ),
             )
+            job.source.check_prefix(db, prefix)
+
+    def migrate(self, job: Job, prefix: Prefix) -> None:
+        with self._write() as db:
+            migrated = db.execute(
+                "SELECT public.ai_migrate(%s::text, %s)", (job.source.run_id, job.key)
+            ).fetchone()
+            if migrated != (True,):
+                raise MigrationFailed
             job.source.check_prefix(db, prefix)
 
     def publish(self, job: Job, prefix: Prefix) -> None:

@@ -116,7 +116,7 @@ def backend(cluster):
 @pytest.fixture(scope="module")
 def schema(cluster):
     with psycopg.connect(cluster["ai_owner"]) as db:
-        for name in ("001_ai_runs.sql", "002_ai_worker.sql"):
+        for name in ("001_ai_runs.sql", "002_ai_worker.sql", "003_ai_state_migration.sql"):
             db.execute((Path(__file__).parents[1] / "sql" / name).read_text(encoding="utf-8"))
 
 
