@@ -100,7 +100,8 @@ try {
   await click('Выйти');
   const maker = await register('Я исполнитель');
   await p.locator('.list a').first().waitFor();
-  assert.equal(await p.locator('.list a').count(), 6);
+  assert.equal(await p.locator('.list a').count(), 13);
+  assert.equal(await p.locator('.list a').first().getAttribute('href'), '#task/t1');
   const open = async () => {
     await p.locator('.list a').first().click();
     await see('Номер задачи');

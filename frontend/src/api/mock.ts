@@ -93,8 +93,8 @@ export async function mock(
   const published = (customer ? own : db.stories).filter((s) => s.p.task_id)
   if (!customer) {
     // Keep existing publications first and leave their pN/tN sequence untouched.
-    if (!db.catalog) {
-      db.catalog = demoCatalog()
+    if (!db.catalog?.length || db.catalog.some((s) => !s.market?.catalogRating)) {
+      db.catalog = demoCatalog(db.catalog)
       save()
     }
     published.push(...db.catalog)

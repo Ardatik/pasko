@@ -1,160 +1,96 @@
-import { market, type Market } from './demoMarket'
-import { create, uuid, type Story } from './demoProcess'
-import { estimate } from './examples'
+import { market } from './demoMarket'
+import { create, type Story } from './demoProcess'
+import { scenarios } from './demoScenarios'
 
-type Listing = {
-  id: string
-  title: string
-  goal: string
-  steps: [string, string]
-  input: string
-  intermediate: string
-  output: string
-  examples?: [object, object, object]
-  solutions?: string[]
-}
-
-const listings: Listing[] = [
-  {
-    id: 'invoice',
-    title: 'Автоматизация выставления счетов',
-    goal: 'Подготовить счёт по заказу и передать его на отправку.',
-    steps: ['Проверить реквизиты', 'Сформировать счёт'],
-    input: 'Заказ и реквизиты покупателя',
-    intermediate: 'Проверенный заказ с суммой',
-    output: 'Счёт в очереди на отправку',
-  },
-  {
-    id: 'requests',
-    title: 'Обработка входящих заявок',
-    goal: 'Отделить повторные заявки и назначить ответственный отдел.',
-    steps: ['Найти дубликаты', 'Назначить отдел'],
-    input: 'Номер и текст заявки',
-    intermediate: 'Заявка без повторов',
-    output: 'Заявка с назначенным отделом',
-  },
-  {
-    id: 'documents',
-    title: 'Проверка документов контрагентов',
-    goal: 'Сверить комплект документов и перечислить недостающие позиции.',
-    steps: ['Разобрать комплект', 'Сверить со списком'],
-    input: 'Перечень файлов контрагента',
-    intermediate: 'Распознанные типы документов',
-    output: 'Список недостающих документов',
-  },
-  {
-    id: 'returns',
-    title: 'Автоматизация возвратов товаров',
-    goal: 'Проверить срок возврата и оформить заявку на приём товара.',
-    steps: ['Проверить срок', 'Оформить возврат'],
-    input: 'Номер возврата и число дней после покупки',
-    intermediate: 'Решение о приёме в пределах 14 дней',
-    output: 'Возврат с назначенным пунктом приёма',
-    examples: [
-      { return_id: 'R-12', days: 7 },
-      { return_id: 'R-12', eligible: true },
-      { return_id: 'R-12', pickup_point: 'Пункт 3' },
-    ],
-  },
-  {
-    id: 'support',
-    title: 'Классификация обращений клиентов',
-    goal: 'Определить тему обращения и направить его в нужную очередь.',
-    steps: ['Определить тему', 'Выбрать очередь'],
-    input: 'Текст обращения',
-    intermediate: 'Тема обращения',
-    output: 'Очередь службы поддержки',
-    examples: [{ text: 'Где посылка?' }, { topic: 'Доставка' }, { queue: 'Логистика' }],
-    solutions: ['Маршрутизация по теме', 'Поиск по ключевым словам'],
-  },
-]
-
-function addSolution(m: Market, title: string) {
-  const owner = uuid()
-  const current = {
-    ...estimate,
-    task_id: m.task.task_id,
-    version_label: title,
-    implementation_id: uuid(),
-    estimate_id: uuid(),
-    status: 'approved',
-    actions: [],
-  }
-  m.members[owner] = { id: uuid(), active: true }
-  m.costs.push({ owner, current, history: [], events: [] })
-  m.attempts.unshift({
-    owner,
-    due: 0,
-    sub: {
-      task_id: current.task_id,
-      submission_id: uuid(),
-      implementation_id: current.implementation_id,
-      estimate_id: current.estimate_id,
-      estimate_revision: current.estimate_revision,
-      solution_id: uuid(),
-      title,
-      mode: 'evaluation',
-      schema_version: 'sch1',
-      status: 'evaluated',
-      stage: null,
-      eligibility: 'eligible',
-      notice: null,
+export function demoCatalog(previous: Story[] = []): Story[] {
+  return scenarios.map(
+    ({ id, title, context, goal, limit, rule, steps, input, example, exception, solutions }) => {
+      const task_id = 'demo-' + id
+      const existing = previous.find((s) => s.p.task_id === task_id)
+      const story = existing ?? create('demo-owner-' + id, 'demo-process-' + id)
+      Object.assign(story.p, { title, task_id, stage: 'published', actions: [] })
+      const m = market(story)
+      const { task, samples } = m
+      // Keep membership, estimates and the original examples behind previous attempts.
+      if (existing) {
+        task.task_revision++
+        for (const a of m.attempts) {
+          if (a.sub.mode === 'examples') a.examples ??= m.pairs
+        }
+      }
+      m.pairs = []
+      const [at, condition, alternateInput, alternateOutput, mismatch] = exception
+      task.title = title
+      const status = solutions ? 'Есть рейтинг' : example ? 'Тесты готовы' : 'Ждём образцы'
+      task.summary = `${context}. ${goal} До ${limit} мин в среднем. ${status}.`
+      task.notice = 'Учебная задача. Заказчик не согласует расходы.'
+      task.brief = {
+        title,
+        goal,
+        constraints: [`Среднее время обработки — не более ${limit} мин.`, rule],
+        steps: steps.map(([name, description, output], i) => ({
+          step_id: `s${i + 1}`,
+          title: name,
+          description,
+          input_description: i === 0 ? input : steps[i - 1][2],
+          output_description: output,
+          scenarios: [
+            { scenario_id: `sc${i + 1}`, label: 'Основной сценарий', required: true },
+            ...(i + 1 === at
+              ? [{ scenario_id: `sc${at}-review`, label: condition, required: true }]
+              : []),
+          ],
+        })),
+      }
+      samples.requirements = task.brief.steps.flatMap(({ step_id, description, scenarios }, i) =>
+        scenarios.map(({ scenario_id, label, required }, alternate) => {
+          const sample_id = `${task_id}-${scenario_id}`
+          if (example) {
+            const before = alternate ? alternateInput : i === 0 ? example : steps[i - 1][3]
+            const after = alternate ? alternateOutput : steps[i][3]
+            if (!before || !after) throw new Error(`Неполный пример: ${sample_id}`)
+            m.pairs.push({
+              sample_id,
+              step_id,
+              scenario_id,
+              warnings: [],
+              input: { format: 'json', value: before },
+              output: { format: 'json', value: after },
+              ...(alternate && mismatch ? { mismatch } : {}),
+            })
+          }
+          return {
+            step_id,
+            node_id: step_id,
+            scenario_id,
+            required,
+            instructions: alternate ? label : description,
+            input_formats: ['json'],
+            output_formats: ['json'],
+            warnings: [],
+            accepted_ids: example ? [sample_id] : [],
+          }
+        }),
+      )
+      if (example) {
+        task.sandbox_status = samples.sandbox_status = 'ready'
+        samples.samples_status = 'completed'
+        samples.actions = []
+      }
+      // The catalog has no signed-in buyer. Its public rankings are demonstration data.
+      m.catalogRating = {
+        target: { metric: 'mean_minutes', op: '<=', value: String(limit) },
+        items: (solutions ?? []).map(([title, minutes, explanation], i) => ({
+          solution_id: `${task_id}-${i + 1}`,
+          rank: i + 1,
+          title,
+          explanation,
+          executor_label: `Участник ${'АБВ'[i]}`,
+          value: String(minutes),
+          score_label: `${minutes.toLocaleString('ru-RU')} мин`,
+        })),
+      }
+      return story
     },
-  })
-}
-
-export function demoCatalog(): Story[] {
-  return listings.map(({ id, title, goal, steps, input, intermediate, output, examples, solutions }) => {
-    const story = create('demo-owner-' + id, 'demo-process-' + id)
-    Object.assign(story.p, { title, task_id: 'demo-' + id, stage: 'published', actions: [] })
-    const m = market(story)
-    const { task, samples } = m
-    task.title = title
-    task.summary = goal + (solutions ? ' Есть рейтинг.' : examples ? ' Тесты готовы.' : '')
-    task.brief = {
-      title,
-      goal,
-      constraints: ['Среднее время обработки — не более 9 минут.'],
-      steps: steps.map((name, i) => ({
-        step_id: `s${i + 1}`,
-        title: name,
-        description: `${name} по входным данным.`,
-        input_description: i === 0 ? input : intermediate,
-        output_description: i === 0 ? intermediate : output,
-        scenarios: [{ scenario_id: `sc${i + 1}`, label: 'Основной сценарий', required: true }],
-      })),
-    }
-    samples.requirements = task.brief.steps.map(({ step_id, title, scenarios }, i) => {
-      const scenario_id = scenarios[0].scenario_id
-      const sample_id = `${task.task_id}-${step_id}`
-      if (examples) {
-        m.pairs.push({
-          sample_id,
-          step_id,
-          scenario_id,
-          warnings: [],
-          input: { format: 'json', value: examples[i] },
-          output: { format: 'json', value: examples[i + 1] },
-        })
-      }
-      return {
-        step_id,
-        node_id: step_id,
-        scenario_id,
-        instructions: title,
-        required: true,
-        input_formats: ['json'],
-        output_formats: ['json'],
-        warnings: [],
-        accepted_ids: examples ? [sample_id] : [],
-      }
-    })
-    if (examples) {
-      task.sandbox_status = samples.sandbox_status = 'ready'
-      samples.samples_status = 'completed'
-      samples.actions = []
-    }
-    for (const solution of solutions ?? []) addSolution(m, solution)
-    return story
-  })
+  )
 }
