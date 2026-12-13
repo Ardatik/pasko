@@ -80,6 +80,14 @@ def test_upgrade_in_place_from_002(cluster, backend, ai_dsn, worker_dsn, token):
                         (SQL / "003_ai_state_migration.sql").read_text(encoding="utf-8"),
                     )
                 )
+            with pytest.raises(ValueError, match="ai_worker"):
+                Jobs(worker_dsn).check_setup(ai_dsn)
+            with owner.transaction():
+                owner.execute(
+                    cast(
+                        LiteralString, (SQL / "004_ai_local_memory.sql").read_text(encoding="utf-8")
+                    )
+                )
             Jobs(worker_dsn).check_setup(ai_dsn)
             provider = FakeProvider("not another generation")
             assert Worker(worker_dsn, provider).run_once()
@@ -88,6 +96,9 @@ def test_upgrade_in_place_from_002(cluster, backend, ai_dsn, worker_dsn, token):
                 1,
             )
             assert not provider.calls
+            assert owner.execute("SELECT run_id,input_id FROM ai_agent_events").fetchall() == [
+                ("r-9001", "m-108")
+            ]
             for response in (http.get(location), http.post("/api/v1/runs", json=COMMAND)):
                 assert response.status_code == 200
                 assert response.json() == dict(

@@ -116,14 +116,19 @@ def backend(cluster):
 @pytest.fixture(scope="module")
 def schema(cluster):
     with psycopg.connect(cluster["ai_owner"]) as db:
-        for name in ("001_ai_runs.sql", "002_ai_worker.sql", "003_ai_state_migration.sql"):
+        for name in (
+            "001_ai_runs.sql",
+            "002_ai_worker.sql",
+            "003_ai_state_migration.sql",
+            "004_ai_local_memory.sql",
+        ):
             db.execute((Path(__file__).parents[1] / "sql" / name).read_text(encoding="utf-8"))
 
 
 @pytest.fixture
 def owner(schema, cluster, backend):
     with psycopg.connect(cluster["ai_owner"], autocommit=True) as db:
-        db.execute("TRUNCATE public.ai_runs")
+        db.execute("TRUNCATE public.ai_local_summaries, public.ai_agent_events, public.ai_runs")
         yield db
 
 
