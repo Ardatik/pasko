@@ -1,14 +1,9 @@
 import json
-import os
 import secrets
-import socket
-import subprocess
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from http.client import HTTPConnection
-from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -29,32 +24,6 @@ COMMAND = {
     "agent_id": "analyst",
 }
 QUEUED = {"run_id": "r-9001", "status": "queued", "result": None, "error": None}
-
-
-@pytest.fixture(scope="module")
-def schema(cluster):
-    with psycopg.connect(cluster["ai_owner"]) as db:
-        db.execute((Path(__file__).parents[1] / "sql/001_ai_runs.sql").read_text())
-
-
-@pytest.fixture
-def owner(schema, cluster, backend):
-    with psycopg.connect(cluster["ai_owner"], autocommit=True) as db:
-        db.execute("TRUNCATE public.ai_runs")
-        yield db
-
-
-@pytest.fixture
-def token():
-    return secrets.token_urlsafe(32)
-
-
-@pytest.fixture
-def client(owner, ai_dsn, token):
-    with TestClient(
-        create_app(ai_dsn, token), headers={"Authorization": f"Bearer {token}"}
-    ) as http:
-        yield http
 
 
 def counts(owner):
@@ -635,69 +604,42 @@ def test_openapi_agrees_with_contract(ai_dsn, token):
 
 
 @pytest.mark.parametrize("lose_ack", [False, True])
-def test_loopback_restart(owner, ai_dsn, token, lose_ack):
-    # Listen before passing the socket to the child: no free-port race or startup sleep.
+def test_loopback_restart(owner, token, lose_ack, loopback):
     for first in (True, False):
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            sock.listen()
-            port = sock.getsockname()[1]
-            server = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-m",
-                    "uvicorn",
-                    "app.api:from_env",
-                    "--factory",
-                    "--fd",
-                    str(sock.fileno()),
-                    "--no-access-log",
-                ],
-                pass_fds=(sock.fileno(),),
-                cwd=Path(__file__).parents[1],
-                env={**os.environ, "AI_DATABASE_URL": ai_dsn, "AI_SERVICE_TOKEN": token},
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-            try:
-                if first and lose_ack:
-                    # Wait for the independent DB observer, never read the HTTP response.
-                    connection = HTTPConnection("127.0.0.1", port, timeout=12)
-                    try:
-                        connection.request(
-                            "POST",
-                            URL,
-                            body=json.dumps(COMMAND),
-                            headers={
-                                "Authorization": f"Bearer {token}",
-                                "Content-Type": "application/json",
-                            },
-                        )
-                        deadline = time.monotonic() + 12
-                        while counts(owner) == (0, 0) and time.monotonic() < deadline:
-                            time.sleep(0.01)
-                        assert counts(owner) == (1, 1)
-                    finally:
-                        connection.close()
-                    continue
-                with httpx.Client(
-                    base_url=f"http://127.0.0.1:{port}",
-                    trust_env=False,
-                    timeout=12,
-                    headers={"Authorization": f"Bearer {token}"},
-                ) as http:
-                    if not first:
-                        read = http.get(LOCATION)
-                        assert read.status_code == 200 and read.json() == QUEUED
-                    response = http.post(URL, json=COMMAND)
-                    assert response.status_code == (202 if first else 200)
-                    assert response.json() == QUEUED
+        with loopback() as port:
+            if first and lose_ack:
+                # Wait for the independent DB observer, never read the HTTP response.
+                connection = HTTPConnection("127.0.0.1", port, timeout=12)
+                try:
+                    connection.request(
+                        "POST",
+                        URL,
+                        body=json.dumps(COMMAND),
+                        headers={
+                            "Authorization": f"Bearer {token}",
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    deadline = time.monotonic() + 12
+                    while counts(owner) == (0, 0) and time.monotonic() < deadline:
+                        time.sleep(0.01)
                     assert counts(owner) == (1, 1)
-            finally:
-                server.terminate()
-                output, _ = server.communicate(timeout=10)
-                assert token not in output and ai_dsn not in output
+                finally:
+                    connection.close()
+                continue
+            with httpx.Client(
+                base_url=f"http://127.0.0.1:{port}",
+                trust_env=False,
+                timeout=12,
+                headers={"Authorization": f"Bearer {token}"},
+            ) as http:
+                if not first:
+                    read = http.get(LOCATION)
+                    assert read.status_code == 200 and read.json() == QUEUED
+                response = http.post(URL, json=COMMAND)
+                assert response.status_code == (202 if first else 200)
+                assert response.json() == QUEUED
+                assert counts(owner) == (1, 1)
 
 
 def test_accept_does_not_inherit_async_commit(owner, ai_dsn, token):

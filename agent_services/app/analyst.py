@@ -7,6 +7,10 @@ from .providers import Provider, Request
 from .text import is_visible_text
 
 
+class InvalidAgentResult(ValueError):
+    pass
+
+
 class State(TypedDict):
     request: Request
     text: NotRequired[str]
@@ -15,7 +19,7 @@ class State(TypedDict):
 def analyze(state: State, runtime: Runtime[Provider]) -> dict[str, str]:
     text = runtime.context.generate(state["request"])
     if not is_visible_text(text):
-        raise ValueError("INVALID_AGENT_RESULT")
+        raise InvalidAgentResult("INVALID_AGENT_RESULT")
     return {"text": text}
 
 

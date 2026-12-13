@@ -31,9 +31,18 @@ class Source:
         ):
             raise ValueError("INVALID_REQUEST")
 
-    def check_input(self, db: psycopg.Connection) -> None:
-        """Check a reference in the caller's transaction without loading dialogue text."""
-        self._input_position(db)
+    def check_input(self, db: psycopg.Connection, context_ids: list[str] | None = None) -> None:
+        """Check the input and any sources used by a saved answer, without loading text."""
+        position = self._input_position(db)
+        if context_ids is not None:
+            (count,) = db.execute(
+                """SELECT count(*) FROM public.v_ai_messages_v1
+                   WHERE profile_id = %s AND dialog_id = %s AND position <= %s
+                     AND message_id = ANY(%s::text[])""",
+                (self.profile_id, self.dialog_id, position, context_ids),
+            ).fetchone()
+            if count != len(context_ids):
+                raise SourceError("NOT_FOUND")
 
     def _input_position(self, db: psycopg.Connection) -> int:
         source = db.execute(
@@ -53,16 +62,23 @@ class Source:
             # Both queries see the same committed prefix even during a Backend update.
             db.isolation_level = IsolationLevel.REPEATABLE_READ
             db.read_only = True
-            position = self._input_position(db)
-            rows = db.execute(
-                """SELECT message_id, content FROM public.v_ai_messages_v1
-                   WHERE profile_id = %s AND dialog_id = %s AND position <= %s
-                   ORDER BY position""",
-                (self.profile_id, self.dialog_id, position),
-            ).fetchall()
+            return self._prefix(db)
+
+    def _prefix(self, db: psycopg.Connection) -> Prefix:
+        position = self._input_position(db)
+        rows = db.execute(
+            """SELECT message_id, content FROM public.v_ai_messages_v1
+               WHERE profile_id = %s AND dialog_id = %s AND position <= %s
+               ORDER BY position""",
+            (self.profile_id, self.dialog_id, position),
+        ).fetchall()
         return tuple(rows)
+
+    def check_prefix(self, db: psycopg.Connection, prefix: Prefix) -> None:
+        if self._prefix(db) != prefix:
+            raise SourceError("NOT_FOUND")
 
     def recheck(self, prefix: Prefix) -> None:
         # Revoking an earlier message also invalidates the prepared request/answer.
         if self.read() != prefix:
-            raise ValueError("NOT_FOUND")
+            raise SourceError("NOT_FOUND")

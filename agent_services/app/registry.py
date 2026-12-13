@@ -72,6 +72,15 @@ class Registry:
             raise UnknownAgent("UNKNOWN_AGENT")
         return agent
 
+    def run_graph(self, agent_id: str, provider: Provider, values: dict[str, object]) -> Answer:
+        agent = self.public_agent(agent_id)
+        prompt = self.prompts[agent.task]
+        metadata = Metadata(agent.code, provider.model, agent.state_version, prompt.versions)
+        request = Request(metadata, prompt.system, prompt.bind(values))
+        with tracing_context(enabled=False):
+            result = agent.graph.invoke({"request": request}, context=provider)
+        return Answer(result["text"], metadata)
+
 
 class Agents(Registry):
     def __init__(
@@ -102,18 +111,9 @@ class Agents(Registry):
         source = Source(dsn, profile_id, dialog_id, message_id, run_id, agent_id)
         prefix = source.read()
         provider = _CheckedProvider(self.provider, source, prefix)
-        answer = self._run(agent_id, provider, {"dialogue": [text for _, text in prefix]})
+        answer = self.run_graph(agent_id, provider, {"dialogue": [text for _, text in prefix]})
         source.recheck(prefix)
         return answer
 
     def run(self, agent_id: str, **values: object) -> Answer:
-        return self._run(agent_id, self.provider, values)
-
-    def _run(self, agent_id: str, provider: Provider, values: dict[str, object]) -> Answer:
-        agent = self.public_agent(agent_id)
-        prompt = self.prompts[agent.task]
-        metadata = Metadata(agent.code, provider.model, agent.state_version, prompt.versions)
-        request = Request(metadata, prompt.system, prompt.bind(values))
-        with tracing_context(enabled=False):
-            result = agent.graph.invoke({"request": request}, context=provider)
-        return Answer(result["text"], metadata)
+        return self.run_graph(agent_id, self.provider, values)

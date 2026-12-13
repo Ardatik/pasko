@@ -45,7 +45,7 @@ class Runs:
     ) -> Run | None:
         row = db.execute(
             """SELECT client_id, profile_id, dialog_id, message_id, agent_id,
-                      status, result_text, error_code
+                      status, result_text, error_code, context_ids
                FROM public.ai_runs WHERE run_id = %s""",
             (run_id,),
         ).fetchone()
@@ -53,10 +53,10 @@ class Runs:
             return None
         if row[:3] != (self.client_id, profile_id, dialog_id):
             raise RunError("NOT_FOUND")
-        _, _, _, message_id, agent_id, status, result_text, error_code = row
+        _, _, _, message_id, agent_id, status, result_text, error_code, context_ids = row
         original = Source(self.dsn, profile_id, dialog_id, message_id, run_id, agent_id)
         try:
-            original.check_input(db)
+            original.check_input(db, context_ids if status == "succeeded" else None)
         except SourceError:
             raise RunError("NOT_FOUND") from None
         if command is not None and command != original:
