@@ -1,0 +1,31 @@
+import * as fx from './examples'
+import {ApiError,type Payload} from './client'
+import type {Op} from './routes'
+import type {Proc,Model,Message,Changes,Version,Fact} from './types'
+export const uuid=()=>crypto.randomUUID(),now=()=>new Date().toISOString()
+export const page=<T>(items:T[])=>({items,next_cursor:null})
+export function conflict():never{throw new ApiError(409,'REVISION_CONFLICT','Сверьте изменения перед отправкой.')}
+export function missing():never{throw new ApiError(404,'NOT_FOUND','Объект не найден')}
+export interface Story{market?:import('./demoMarket').Market;run?:import('./demoDiagnosis').Run;owner:string;p:Proc;messages:Message[];versions:{version:Version;model:Model}[];pending:Changes['pending'];due:number;renamed?:boolean}
+export function create(owner:string,id:string):Story{return {owner,p:{...fx.turn,process_id:id,title:'Новый чат',actions:['send_message','rename_process']},messages:[],versions:[],pending:null,due:0}}
+export function say(st:Story,text:string,role='assistant',question_id:string|null=null){const m={message_id:uuid(),created_at:now(),text,position:st.messages.length+1,role,question_id};st.messages.push(m);return m.message_id}
+export function xml(nodes:Model['nodes'],edges:Model['edges']){
+ const escape=(s:string)=>s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;')
+ const y=(id:string)=>nodes.findIndex(n=>n.id===id)*115+12
+ return `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" targetNamespace="urn:demo"><process id="Flow">${nodes.map(n=>`<${n.kind==='task'?'task':n.kind+'Event'} id="${n.id}" name="${escape(n.label)}"/>`).join('')}${edges.map(e=>`<sequenceFlow id="${e.id}" sourceRef="${e.from}" targetRef="${e.to}"/>`).join('')}</process><bpmndi:BPMNDiagram id="D"><bpmndi:BPMNPlane id="Plane" bpmnElement="Flow">${nodes.map(n=>`<bpmndi:BPMNShape id="shape${n.id}" bpmnElement="${n.id}"><dc:Bounds x="${n.kind==='task'?10:108}" y="${y(n.id)}" width="${n.kind==='task'?240:44}" height="${n.kind==='task'?64:44}"/></bpmndi:BPMNShape>`).join('')}${edges.map(e=>`<bpmndi:BPMNEdge id="edge${e.id}" bpmnElement="${e.id}"><di:waypoint x="130" y="${y(e.from)+(e.from==='Start'?44:64)}"/><di:waypoint x="130" y="${y(e.to)}"/></bpmndi:BPMNEdge>`).join('')}</bpmndi:BPMNPlane></bpmndi:BPMNDiagram></definitions>`}
+function draft(st:Story,m:Model){const p=st.p;const id='v'+(st.versions.length+3);p.version_id=m.version_id=id;m.confirmed=false;st.versions.forEach(v=>v.version.current=false);st.versions.unshift({model:m,version:{version_id:id,confirmed:false,current:true,created_at:now(),diagnoses:[]}});p.stage='interview';p.diagnosis_id=null;p.actions=['send_message','edit_model','confirm_route','rename_process']}
+export function processOp(st:Story,op:Op,child:string,data?:Payload){const {p,versions}=st,m=versions[0]?.model
+ if(p.turn.status==='processing'&&Date.now()>=st.due){p.revision++;p.turn={status:'idle',message_id:null,issue:null};if(!st.renamed)p.title='Отправка счёта';if(!m){draft(st,structuredClone(fx.modelResponse.model));say(st,'В демо разбираем отправку счёта. Проверьте шаги на схеме. Качество выданных счетов и доля заявок с выдачей — разные показатели. Задайте минимум охвата или явно откажитесь от него в настройках.') ;versions[0].model.intent.coverage_decision='pending'}else{st.pending=fx.change.pending;p.actions=['accept_change','reject_change'];say(st,'Предлагаю уточнить маршрут. Сверьте замену связи перед применением.')}}
+ const b=data as {base_revision:number;version_id:string;text:string;title:string;changes:(Partial<Fact>&Model['intent']&{kind:string;lane:string})[]}
+ const act=(name:string)=>{if(!p.actions.includes(name)||b.base_revision!==p.revision||b.version_id&&b.version_id!==p.version_id)conflict();p.revision++}
+ const v=versions.find(x=>x.version.version_id===child)
+ switch(op){case 'P3':return p;case 'P4':return page(st.messages);case 'P6':return {process_id:p.process_id,revision:p.revision,model:m||null,readiness:{can_prepare:!!m?.confirmed,can_confirm:p.actions.includes('confirm_route'),can_calculate:false,issues:m?.facts[0].value?[]:fx.modelResponse.readiness.issues}}
+ case 'P7':return v?xml(v.model.nodes,v.model.edges):missing();case 'P14':return {revision:p.revision,version_id:p.version_id,added:m?.nodes.map(n=>n.id)||[],pending:st.pending};case 'P17':return page(versions.map(x=>x.version));case 'P18':return v||missing()
+ case 'P5':act('send_message');p.turn={status:'processing',message_id:say(st,b.text,'user'),issue:null};p.actions=[];st.due=Date.now()+520;return {...p.turn,revision:p.revision,process_id:p.process_id}
+ case 'P13':act('rename_process');p.title=b.title;st.renamed=true;return p
+ case 'P8':{act('edit_model');const copy=structuredClone(m);for(const c of b.changes){if(c.kind==='node'){const node=copy.nodes.find(n=>n.id===c.node_id)!;if(c.label)node.label=c.label;if(c.lane)node.lane=c.lane}if(c.kind==='fact'){const fact=copy.facts.find(x=>x.fact_id===c.fact_id)!;Object.assign(fact,{value:c.value,status:c.status,unit:c.unit,sources:[{kind:'manual',ref:uuid(),excerpt:c.value}]})}if(c.kind==='intent'){const {kind,...rest}=c;copy.intent=rest}}draft(st,copy);break}
+ case 'P9':act('confirm_route');m.confirmed=versions[0].version.confirmed=true;p.actions=['start_diagnosis','revise_model','rename_process'];break
+ case 'P10':act('revise_model');versions[0].version.diagnoses.forEach(x=>x.superseded=true);draft(st,structuredClone(m));break
+ case 'P15':case 'P16':{act(op==='P15'?'accept_change':'reject_change');if(!st.pending||st.pending.change_id!==child)conflict();st.pending=null;if(op==='P15'){const next=structuredClone(m);next.nodes.splice(2,0,{id:'Verify'+versions.length,label:'Сверка',kind:'task',lane:null});next.edges=next.nodes.slice(1).map((n,i)=>({id:'edge'+i,from:next.nodes[i].id,to:n.id,label:null}));draft(st,next)}else p.actions=['send_message','edit_model','confirm_route','rename_process'];break}
+ default:return missing()}
+ return {process_id:p.process_id,revision:p.revision,version_id:p.version_id,confirmed:versions[0].model.confirmed}}

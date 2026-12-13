@@ -1,0 +1,223 @@
+.cabinet {
+  display: contents;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.demo {
+  text-align: center;
+  background: #fff2cd;
+  padding: 4px 10px;
+  font-size: 13px;
+  font-weight: 550;
+  color: #694300;
+}
+.bar .exit {
+  font-size: 14px;
+  min-height: 44px;
+}
+.work:has(.demo) .workwrap {
+  height: calc(100% - var(--nav) - 28px);
+}
+.alert {
+  position: fixed;
+  z-index: 6;
+  left: 50%;
+  transform: translateX(-50%);
+  top: 8%;
+  background: #fff;
+  padding: 19px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 12px 40px #0002;
+  width: min(94%, 570px);
+}
+.alert button,
+button.inline,
+.link {
+  color: var(--link);
+  margin-right: 8px;
+}
+.alert button {
+  padding: 10px 0;
+}
+.secret strong {
+  display: block;
+}
+.row {
+  flex-wrap: wrap;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.stack {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.stack input:not([type='checkbox'], [type='radio']),
+.stack select,
+.stack textarea {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #aaa;
+  border-radius: 10px;
+  font: inherit;
+}
+.stack label {
+  display: block;
+}
+.stack details {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.stack summary {
+  font-weight: 550;
+  margin-bottom: 12px;
+}
+.stack small {
+  display: block;
+}
+.stack h2 {
+  margin-top: 12px;
+}
+.stack > .button {
+  justify-self: start;
+}
+.stack p {
+  white-space: pre-line;
+}
+.work .sheet {
+  overflow: auto;
+}
+.work .canvas {
+  min-height: 210px;
+}
+.work .scheme-foot {
+  min-height: auto;
+}
+.work .busy {
+  margin: 8px 18px;
+}
+.work .bar .brand {
+  margin-right: auto;
+}
+@media (max-width: 800px) {
+  .home .bar .brand svg {
+    display: block;
+  }
+  .demo {
+    font-size: 11px;
+    padding: 5px 2px;
+  }
+  .work:has(.demo) .workwrap {
+    height: calc(100% - var(--nav) - 30px);
+  }
+  .bar .brand svg {
+    display: none;
+  }
+  .work .bar > div,
+  .outside .bar > div {
+    gap: 10px;
+    padding-inline: 10px;
+  }
+  .bar .navitem {
+    white-space: nowrap;
+  }
+  .button {
+    font-size: 16px;
+    padding-inline: 17px;
+  }
+}
+.round {
+  font-size: 0;
+  position: relative;
+}
+.facts {
+  width: 100%;
+  max-height: 27vh;
+  overflow: auto;
+  padding: 8px;
+  scroll-padding: 8px;
+}
+.facts form {
+  margin-top: 8px;
+}
+.sheet .scheme-foot {
+  flex-shrink: 0;
+}
+.stack fieldset {
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+.voice,
+.bubble {
+  white-space: pre-line;
+}
+.work .thread {
+  /* Keep the 3px focus ring and its 3px offset inside the scrollable area. */
+  margin-inline: -8px;
+  padding-inline: 8px;
+  scroll-padding: 8px;
+}
+.work .chatview > h2 {
+  max-height: 20vh;
+  overflow: auto;
+}
+.work .scheme-foot {
+  padding-bottom: 18px;
+}
+.work .sheet .canvas {
+  min-height: 175px;
+}
+.sheet .scheme-foot .button {
+  margin-left: auto;
+}
+.info button.inline.button {
+  color: white;
+  margin-right: 0;
+}
+.info summary {
+  color: var(--link);
+}
+.review-scroll {
+  overflow: auto;
+  padding-bottom: 24px;
+}
+.workwrap > .center {
+  min-height: 0;
+  margin: auto;
+}
+fieldset.stack {
+  border: none;
+  margin-inline: 0;
+  padding: 0;
+}
+.terms,
+.rank {
+  background: var(--paper);
+  border-radius: 14px;
+  padding: 20px;
+}
+.terms {
+  background: white;
+  border: 1px solid var(--line);
+}
+.read > .stack,
+.read > .stack fieldset {
+  max-width: 100%;
+}
+.stack button {
+  text-align: left;
+}
+.stack .inline {
+  width: fit-content;
+}
+.stack > .stack {
+  min-width: 0;
+}
