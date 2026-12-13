@@ -1,0 +1,11 @@
+shared.base:
+  path: shared/base/promt_v1.md
+  version: 1
+analyst.system:
+  path: analyst/system/promt_v1.md
+  version: 1
+analyst.tasks.analyze:
+  path: analyst/tasks/analyze/promt_v1.md
+  version: 1
+  include: [shared.base, analyst.system]
+  required: [dialogue]
