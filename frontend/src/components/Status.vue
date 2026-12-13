@@ -1,0 +1,1 @@
+<script setup lang="ts">defineProps<{error:string;loading:boolean}>();defineEmits(['retry'])</script><template><div v-if="error" class="notice" role="alert">{{error}} <button class="inline" @click="$emit('retry')">Повторить чтение</button></div><p v-else-if="loading" class="busy" role="status">Загрузка…</p></template>

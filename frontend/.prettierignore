@@ -1,0 +1,5 @@
+src/styles/study.css
+src/components/Devices.vue
+package-lock.json
+node_modules
+dist
