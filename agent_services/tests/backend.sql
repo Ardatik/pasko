@@ -52,4 +52,4 @@ CREATE VIEW v_ai_messages_v1 WITH (security_barrier = true) AS
       FROM messages m JOIN dialogs d USING (profile_id, dialog_id)
      WHERE d.ai_allowed AND m.ai_allowed AND NOT m.hidden AND NOT m.deleted;
 
-GRANT SELECT ON v_ai_messages_v1 TO ai;
+GRANT SELECT ON v_ai_messages_v1 TO ai, ai_worker;

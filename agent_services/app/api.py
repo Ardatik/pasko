@@ -1,8 +1,11 @@
+import asyncio
 import json
 import logging
 import os
 import re
 import secrets
+from contextlib import asynccontextmanager
+from threading import Event
 from typing import Annotated, Literal
 
 import psycopg
@@ -12,9 +15,10 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from .registry import ANALYST, Agent, Registry
+from .registry import Agent, Registry
 from .runs import Run, RunError, Runs
 from .text import AGENT_PATTERN, ID_PATTERN, is_visible_text
+from .worker import Worker
 
 URL = "/api/v1/runs"
 ERRORS = {
@@ -174,7 +178,13 @@ def responses(*, post: bool) -> dict:
     return specs
 
 
-def create_app(dsn: str, token: str, *, registrations: tuple[Agent, ...] = (ANALYST,)) -> FastAPI:
+def create_app(
+    dsn: str,
+    token: str,
+    *,
+    registrations: tuple[Agent, ...] | None = None,
+    worker: Worker | None = None,
+) -> FastAPI:
     if not isinstance(dsn, str) or not dsn.strip():
         raise ValueError("Missing AI_DATABASE_URL")
     if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token):
@@ -193,8 +203,28 @@ def create_app(dsn: str, token: str, *, registrations: tuple[Agent, ...] = (ANAL
         ):
             raise RunError("UNAUTHENTICATED")
 
-    app = FastAPI(openapi_url=None, dependencies=[Depends(authorize)])
-    runs = Runs(dsn, Registry(registrations))
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if worker is None:
+            yield
+            return
+        await asyncio.to_thread(worker.jobs.check_setup, dsn)
+        stop = Event()
+        task = asyncio.create_task(asyncio.to_thread(worker.serve, stop))
+        try:
+            yield
+        finally:
+            stop.set()
+            await task
+
+    app = FastAPI(openapi_url=None, dependencies=[Depends(authorize)], lifespan=lifespan)
+    if worker is not None:
+        if registrations is not None:
+            raise ValueError("Set registrations on the worker registry only")
+        registry = worker.registry
+    else:
+        registry = Registry() if registrations is None else Registry(registrations)
+    runs = Runs(dsn, registry)
 
     @app.exception_handler(RunError)
     async def refusal(request: Request, exc: RunError):
@@ -257,4 +287,8 @@ def create_app(dsn: str, token: str, *, registrations: tuple[Agent, ...] = (ANAL
 
 
 def from_env() -> FastAPI:
-    return create_app(os.environ.get("AI_DATABASE_URL", ""), os.environ.get("AI_SERVICE_TOKEN", ""))
+    return create_app(
+        os.environ.get("AI_DATABASE_URL", ""),
+        os.environ.get("AI_SERVICE_TOKEN", ""),
+        worker=Worker.from_env(),
+    )
