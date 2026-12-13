@@ -2,7 +2,7 @@ import asyncio
 import logging
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from inspect import iscoroutinefunction
 from threading import Event
 
@@ -11,6 +11,7 @@ from langgraph.graph import END, START
 
 from .analyst import InvalidAgentResult
 from .jobs import Job, Jobs, LeaseLost
+from .local_memory import dialogue
 from .memory import Prefix, SourceError
 from .providers import AsyncProvider, FakeProvider, ProviderUnavailable, Request
 from .registry import Agent, MigrationFailed, Registry, UnknownAgent
@@ -195,12 +196,13 @@ class Worker:
                 answer = self.registry.run_graph(
                     job.source.agent_id,
                     provider,
-                    {"dialogue": [text for _, text in prefix]},
+                    {"dialogue": dialogue(job.source, prefix)},
                     next_step=step,
                 )
                 if not is_visible_text(answer.text):
                     raise InvalidAgentResult
                 self.jobs.save(job, answer, prefix)
+                job = replace(job, checkpoint_text=answer.text)
             self.jobs.publish(job, prefix)
             return
         except MigrationFailed:

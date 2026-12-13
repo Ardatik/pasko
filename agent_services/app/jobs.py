@@ -5,6 +5,7 @@ from uuid import UUID
 
 import psycopg
 
+from .local_memory import evidence
 from .memory import Prefix, Source
 from .registry import Answer, MigrationFailed
 
@@ -58,7 +59,11 @@ class Jobs:
                            'public.ai_reserve(text,uuid,integer,integer)', 'EXECUTE')
                        AND has_function_privilege(
                            'public.ai_save(text,uuid,text,integer,text[])', 'EXECUTE')
-                       AND has_function_privilege('public.ai_finish(text,uuid,text)', 'EXECUTE')
+                       AND has_function_privilege(
+                           'public.ai_finish(text,uuid,text,integer[],integer[])', 'EXECUTE')
+                       AND has_table_privilege('public.ai_agent_events', 'SELECT')
+                       AND has_table_privilege('public.ai_visible_events', 'SELECT')
+                       AND has_table_privilege('public.ai_local_summaries', 'SELECT')
                 """).fetchone()
                 if not allowed:
                     raise ValueError("Missing ai_worker permissions")
@@ -119,9 +124,13 @@ class Jobs:
             job.source.check_prefix(db, prefix)
 
     def publish(self, job: Job, prefix: Prefix) -> None:
+        if job.checkpoint_text is None:
+            raise ValueError("Missing completed step")
+        inputs, results = evidence(job.source.agent_id, prefix[-1][1], job.checkpoint_text)
         with self._write() as db:
             db.execute(
-                "SELECT public.ai_finish(%s::text, %s, NULL::text)", (job.source.run_id, job.key)
+                "SELECT public.ai_finish(%s::text, %s, NULL::text, %s::integer[], %s::integer[])",
+                (job.source.run_id, job.key, inputs, results),
             )
             # Include revocations committed while waiting for the row; roll back on refusal.
             job.source.check_prefix(db, prefix)
